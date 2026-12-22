@@ -70,25 +70,6 @@
 <!-- ============ TARJETA 2: CONTROL DE UNA LOCOMOTORA ============ -->
 <div class="card">
   <select id="locoSel"></select>                       <!-- selector de locomotora (se rellena con el roster) -->
-  <div id="tuningPanel" class="small" style="display:none;margin:8px 0;padding:8px;background:#141a20;border-radius:8px">
-    <!-- Panel de ajuste para locomotoras loco_min (sin BEMF/Vsense) -->
-    <div style="font-weight:bold;margin-bottom:6px">Ajuste (loco_min)</div>
-    <div class="row" style="margin-bottom:4px">
-      <label style="min-width:90px">minDuty (%)</label>
-      <input type="number" id="minDuty" min="1" max="50" style="width:60px;background:#000;color:#0f0;border:1px solid #333;border-radius:4px;padding:4px">
-    </div>
-    <div class="row" style="margin-bottom:4px">
-      <label style="min-width:90px">kickDuty (%)</label>
-      <input type="number" id="kickDuty" min="1" max="100" style="width:60px;background:#000;color:#0f0;border:1px solid #333;border-radius:4px;padding:4px">
-    </div>
-    <div class="row" style="margin-bottom:4px">
-      <label style="min-width:90px">kickMs (ms)</label>
-      <input type="number" id="kickMs" min="0" max="2000" step="10" style="width:60px;background:#000;color:#0f0;border:1px solid #333;border-radius:4px;padding:4px">
-    </div>
-    <div class="row">
-      <button id="btnSendTune" style="font-size:13px;padding:6px 10px">Enviar ajuste</button>
-    </div>
-  </div>
   <div class="row">
     <div id="speedVal">0</div>                        <!-- valor numerico grande del slider -->
     <input type="range" id="speed" min="-100" max="100" value="0" step="1"> <!-- velocidad -100..+100 (signo=sentido) -->
@@ -138,7 +119,7 @@ const STATUS_UUID = "c10c0de0-0004-4000-8000-000100000001"; // notify: estado ca
 
 const CMD = { SET_LOCO:0x01, ALL_STOP:0x02, SET_RAMP:0x03,      // codigos de comando del protocolo
               MAINT_ON:0x04, MAINT_OFF:0x05,
-              FORCE_HELLO:0x06, GET_ROSTER:0x07, SET_TUNING:0x08 };
+              FORCE_HELLO:0x06, GET_ROSTER:0x07 };
 
 const THROTTLE_MS = 50;        // min. entre envios de SET_LOCO (el keepalive de 700 ms renueva el dead-man)
 const DEADZONE    = 5;         // zona muerta del slider: |v|<=5 se manda como 0 (no mandar ruido)
@@ -197,19 +178,6 @@ async function sendCmd(cmd, slot=0, speed=0, ramp=0, flags=0){
   } catch(e){ log("error write: " + e.message); }    // error de enlace: registrar
 }
 
-// Envia un ajuste de tuning (SET_TUNING) para la loco_min seleccionada
-async function sendTuning(campo, valor){
-  // campo: 1=minDuty, 2=kickDuty, 3=kickMs
-  // valor: entero 0..2000 (para kickMs) o 1..50/1..100 (para duties)
-  if (!roster[selectedSlot] || roster[selectedSlot].type !== "min"){
-    log("sendTuning: la loco seleccionada no es loco_min"); return; // validacion
-  }
-  const vLow = valor & 0xFF;                          // byte bajo
-  const vHigh = (valor >> 8) & 0x0F;                  // byte alto (solo 4 bits para kickMs)
-  await sendCmd(CMD.SET_TUNING, selectedSlot, campo, vLow, vHigh); // 0x08
-  log(`SET_TUNING slot ${selectedSlot} campo ${campo} valor ${valor}`); // registrar
-}
-
 /* sendSpeedThrottled: envio de SET_LOCO con throttle + envio final garantizado.
  * Si el usuario mueve el slider muy rapido, se acumula: se manda ahora (o se
  * programa uno dentro del throttle) y SIEMPRE queda uno pendiente que manda el
@@ -255,8 +223,7 @@ function renderRoster(){                    // reconstruye el selector de locomo
   roster.forEach((l, i) => {                    // una opcion por locomotora
     const opt = document.createElement("option"); // opcion nueva
     opt.value = i;                               // indice = slot del firmware
-    const type = l.type === "min" ? " [min]" : ""; // marca visual de loco_min
-    opt.textContent = `${l.name}${type}${l.active ? "" : " (inactiva)"}`; // nombre + tipo + aviso si excluida
+    opt.textContent = `${l.name}${l.active ? "" : " (inactiva)"}`; // nombre + aviso si excluida
     elSel.appendChild(opt);                       // anadir al selector
   });
   selectedSlot = (prev < roster.length) ? prev : 0; // mantener seleccion si sigue existiendo
@@ -267,16 +234,6 @@ function onSelectLoco(){                   // callback al cambiar de locomotora
   selectedSlot = parseInt(elSel.value, 10);  // nuevo slot seleccionado
   elSpeed.value = 0; elSpeedVal.textContent = "0"; // resetear slider a 0 al cambiar de loco
   if (roster[selectedSlot]) elRamp.value = roster[selectedSlot].ramp ?? 4; // reflejar su rampa guardada
-  const l = roster[selectedSlot];            // locomotora seleccionada
-  const panel = $("tuningPanel");            // panel de ajuste
-  if (l && l.type === "min") {               // ¿es una loco_min?
-    panel.style.display = "block";           // mostrar panel
-    $("minDuty").value = l.minDuty ?? 15;    // cargar duty minimo
-    $("kickDuty").value = l.kickDuty ?? 35; // cargar duty de kick
-    $("kickMs").value = l.kickMs ?? 300;     // cargar duracion de kick
-  } else {
-    panel.style.display = "none";            // ocultar panel si no es loco_min
-  }
 }
 
 /* =====================================================================
@@ -301,7 +258,9 @@ setInterval(() => {
   if (!cmdChar || !lastSeqMs) return;                    // sin conexion o sin datos: no vigilar
   const stale = performance.now() - lastSeqMs > 2000;   // ¿>2 s sin rafagas nuevas?
   elSys.className = stale ? "small warn" : "small";     // marcar el panel
-  if (stale) elSys.textContent += "  |  AVISO: control sin emitir"; // texto de aviso
+  if (stale && !elSys.textContent.includes("AVISO")) { // ¿falta el aviso?
+    elSys.textContent += "  |  AVISO: control sin emitir"; // texto de aviso (una sola vez)
+  }
 }, 1000);                                                // revisar cada segundo
 
 /* =====================================================================
@@ -381,22 +340,6 @@ elRamp.addEventListener("change", () => {          // cambio de preset de rampa
   const v = parseInt(elSpeed.value, 10);           // velocidad actual del slider
   const sp = Math.abs(v) <= DEADZONE ? 0 : v;      // zona muerta
   sendCmd(CMD.SET_LOCO, selectedSlot, sp, parseInt(elRamp.value, 10)); // 0x01 con rampa nueva
-});
-$("btnSendTune").addEventListener("click", async () => { // boton "Enviar ajuste" del panel tuning
-  const minDuty = parseInt($("minDuty").value, 10);    // leer duty minimo
-  const kickDuty = parseInt($("kickDuty").value, 10); // leer duty de kick
-  const kickMs = parseInt($("kickMs").value, 10);     // leer duracion de kick
-  // Validar rangos antes de enviar
-  if (minDuty < 1 || minDuty > 50){ log("minDuty fuera de rango (1..50)"); return; }
-  if (kickDuty < 1 || kickDuty > 100){ log("kickDuty fuera de rango (1..100)"); return; }
-  if (kickMs < 0 || kickMs > 2000){ log("kickMs fuera de rango (0..2000)"); return; }
-  // Enviar los 3 parametros (uno por comando SET_TUNING)
-  await sendTuning(1, minDuty);                      // campo 1: minDuty
-  await new Promise(r => setTimeout(r, 50));         // pequeña pausa entre comandos
-  await sendTuning(2, kickDuty);                     // campo 2: kickDuty
-  await new Promise(r => setTimeout(r, 50));         // pausa
-  await sendTuning(3, kickMs);                       // campo 3: kickMs
-  setStatus("Ajuste enviado a la locomotora");       // feedback
 });
 
 /* =====================================================================
