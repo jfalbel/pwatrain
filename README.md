@@ -29,16 +29,22 @@ desde cualquier hosting estático (GitHub Pages, NAS, web del router...).
 5. Selecciona locomotora, mueve el slider (−100..+100, negativo = atrás),
    ajusta el preset de rampa. PARADA GENERAL siempre visible arriba.
 
-## Protocolo (espejo exacto de `control_basico.ino`)
+## Protocolo
 
-| Elemento | UUID sufijo | Dirección | Contenido |
+**Definición completa y canónica: [`PROTOCOLO.md`](PROTOCOLO.md)** (UUIDs,
+comandos, formatos de los marcos ESP-NOW y JSON, y errores corregidos).
+
+Resumen BLE (espejo de `control_basico.ino`, Capa A):
+
+| Elemento | UUID completo | Dirección | Contenido |
 |---|---|---|---|
-| CMD | `...0002` | write (without response) | 5 B: `[cmd][slot][speed i8][ramp][flags=0]` |
-| ROSTER | `...0003` | notify | JSON en chunks de 180 B, reensamblado hasta `}` |
-| STATUS | `...0004` | notify cada 5 s | `{"up","roster","active","maint","seq","heap"}` |
+| Servicio | `c10c0de0-0001-4000-8000-000100000001` | — | — |
+| CMD | `c10c0de0-0002-4000-8000-000100000001` | write (without response) | 5 B: `[cmd][slot][speed i8][ramp][flags=0]` |
+| ROSTER | `c10c0de0-0003-4000-8000-000100000001` | notify | JSON en chunks de 180 B, reensamblado hasta `}` |
+| STATUS | `c10c0de0-0004-4000-8000-000100000001` | notify cada 5 s | `{"up","roster","active","ctl","max","maint","seq","heap"}` |
 
 Comandos: `0x01 SET_LOCO` · `0x02 ALL_STOP` · `0x03 SET_RAMP` · `0x04 MAINT_ON` ·
-`0x05 MAINT_OFF` · `0x06 FORCE_HELLO` · `0x07 GET_ROSTER`.
+`0x05 MAINT_OFF` · `0x06 FORCE_HELLO` · `0x07 GET_ROSTER` · `0x08 SET_TUNING` (loco_min).
 
 ## Decisiones de diseño de la UI
 

@@ -9,14 +9,20 @@
  * asi que no hay peticiones de API que interceptar.
  * ===================================================================== */
 
-const CACHE_NAME = "loco-pwa-v3";        // nombre de la cache (SUBIR EL NUMERO al cambiar ficheros).
+const CACHE_NAME = "loco-pwa-v8";        // nombre de la cache (SUBIR EL NUMERO al cambiar ficheros).
                                          // v3: UI multi-locomotora, slider doble resolucion, cero magnetico.
+                                         // v4: reensamblado del roster en chunks (2+ locomotoras).
+                                         // v5: guardia de volcado muerto en feedStatus + marca BUILD en el log.
+                                         // v6: cierre ordenado del GATT al recargar la pagina (pagehide) -> BUILD v7.
+                                         // v8: rampas por loco + renombrado inline (SET_NAME 0x09) + boton hello -> BUILD v8.
                                          // Ojo: al cambiar el nombre, la cache vieja se borra sola en
                                          // activate(). Si aun ves la version antigua tras actualizar,
                                          // es porque el SW viejo sigue serviendo: Chrome ->
                                          // Ajustes del sitio -> borrar datos, o cierra la pestana y
                                          // vuelve a abrir (network-first lo actualizara solo con red).
 const FILES = ["./", "./index.html"];   // que cacheamos: la raiz y el index explicito
+                                         // (PROTOCOLO.md NO se cachea: es documentacion,
+                                         //  no se carga en ninguna pagina)
 
 /* install: precarga los ficheros en la cache.
  * addAll espera a que TODOS se descarguen; si falla uno, la instalacion

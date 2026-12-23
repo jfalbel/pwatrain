@@ -114,6 +114,24 @@
     font:11px ui-monospace,monospace;color:var(--warn);
     text-align:center;height:14px;margin-top:2px;
   }
+  .iconbtn{
+    font:13px/1 system-ui,sans-serif;color:var(--fg2);background:transparent;
+    border:1px solid var(--rail);border-radius:8px;
+    padding:4px 9px;min-height:28px;cursor:pointer;flex:0 0 auto;
+  }
+  .iconbtn:active{transform:scale(.97)}
+  .ramprow{display:flex;align-items:center;gap:8px;margin-top:10px}
+  .ramprow label{font:11px ui-monospace,monospace;color:var(--fg2);flex:0 0 auto}
+  .ramprow select{
+    flex:1;font:14px ui-monospace,monospace;color:var(--fg);
+    background:var(--bg3);border:1px solid var(--rail);border-radius:8px;
+    padding:8px;min-height:40px;
+  }
+  .renameinput{
+    font:600 15px system-ui,sans-serif;color:var(--fg);
+    background:var(--bg3);border:1px solid var(--inf);border-radius:8px;
+    padding:4px 8px;width:100%;min-width:0;
+  }
   .tune{display:none;margin-top:10px;padding-top:10px;border-top:1px dashed var(--rail)}
   .tune.show{display:block}
   .tune label{display:block;font-size:11px;color:var(--fg2);margin:6px 0 2px}
@@ -216,6 +234,17 @@
      beforeunload (disconnectNow) Y el firmware re-anuncia solo
      (ServerCallbacks + ble_advGuard en control_basico.ino). Sin esto el
      lado movil se retrasaba ~4-6 s mas en volver a ser visible.
+   ---------------------------------------------------------------------
+   REVISION v8 (funciones perdidas recuperadas: rampas y renombrado):
+     La UI habia perdido el preset de rampa por locomotora y el
+     renombrado de nombres. Se anaden a cada tarjeta:
+       - selector de rampa 0..15 (SET_RAMP 0x03, ya existia en el
+         firmware; el preset viaja tambien en cada SET_LOCO),
+       - lapiz de renombrado inline (SET_NAME 0x09, comando NUEVO del
+         firmware: escritura de longitud variable [0x09][slot][nombre
+         ASCII 1..15]; REQUIERE flashear el control_basico actualizado),
+       - boton hello (FORCE_HELLO 0x06) para re-incorporar al roster una
+         loco que el control no vea despues de reiniciarlo.
    ===================================================================== */
 
 /* ------------------------- CAPA 1: protocolo ------------------------ */
@@ -227,8 +256,9 @@ const CHA_CMD_UUID    = "c10c0de0-0002-4000-8000-000100000001"; // write: comand
 const CHA_ROSTER_UUID = "c10c0de0-0003-4000-8000-000100000001"; // read/notify: roster
 const CHA_STATUS_UUID = "c10c0de0-0004-4000-8000-000100000001"; // notify: estado
 
-/* Tabla de comandos BLE (ble_cmd_t, 5 B exactos).
- * Espejo de rf_applyCommand() en control_basico.ino. */
+/* Tabla de comandos BLE (ble_cmd_t, 5 B exactos; excepcion: SET_NAME
+ * 0x09, de longitud variable). Espejo de rf_applyCommand() y
+ * rf_applyName() en control_basico.ino. */
 const CMD = {
   SET_LOCO:    0x01,  // [slot][speed i8][ramp][flags=0]
   ALL_STOP:    0x02,  // todas las locos a velocidad 0
@@ -237,7 +267,8 @@ const CMD = {
   MAINT_OFF:   0x05,  // desactiva el SoftAP
   FORCE_HELLO: 0x06,  // la loco del slot re-emite 3 HELLO
   GET_ROSTER:  0x07,  // responde el roster en chunks por CHA_ROSTER
-  SET_TUNING:  0x08   // loco_min: [slot][campo 1..3][vLow][vHi bits 0..3]
+  SET_TUNING:  0x08,  // loco_min: [slot][campo 1..3][vLow][vHi bits 0..3]
+  SET_NAME:    0x09   // renombrar: VARIABLE [0x09][slot][nombre ASCII 1..15]
 };
 
 const RAMP_DEFAULT = 4;  // preset de rampa si el roster no trae uno
@@ -261,12 +292,14 @@ const ROSTER_GAP_MS    = 600;    // hueco entre chunks que delata un volcado mue
 const ROSTER_OPEN      = '{"loco":[';  // marca de inicio: SIEMPRE asi empieza un volcado
 const LOG_MAX          = 4000;
 const WRITE_GAP_MS     = 10;
-const BUILD            = "v7";  // marca de version del cliente: se ve en el log al arrancar
+const BUILD            = "v8";  // marca de version del cliente: se ve en el log al arrancar
                                 // v6: signo del slider preservado en posToVel (bug v5:
                                 // izquierda y derecha enviaban ambas velocidad positiva)
                                 // v7: cierre ordenado del GATT al recargar/cerrar la pagina
                                 // (pagehide/beforeunload) -> el control vuelve a anunciarse
                                 // enseguida y sale otra vez en el chooser
+                                // v8: recuperadas rampas por loco + renombrado inline
+                                // (SET_NAME 0x09, comando nuevo del firmware) + boton hello
 
 /* -------------------------- CAPA 2: estado -------------------------- */
 
@@ -366,6 +399,27 @@ function sendTuning(slot, campo, valor){
      (bits 8..11) viaja en el flags BLE bits 0..3. */
   const v = Math.max(0, valor|0);
   return sendCmd(CMD.SET_TUNING, slot, campo & 0xff, v & 0xff, (v >> 8) & 0x0f);
+}
+
+/* SET_NAME 0x09 -> unico comando BLE de longitud VARIABLE (no 5 B):
+   [0x09][slot][nombre ASCII imprimible, 1..15]. El firmware sanea,
+   persiste en NVS y lo confirma en el proximo volcado de roster.
+   REQUIERE firmware con SET_NAME (control_basico actualizado); uno
+   anterior lo descarta con "comando de tamano invalido". */
+function sendName(slot, name){
+  if (!st.connected){ log("sin BLE, no se envia nada"); return Promise.resolve(); }
+  const clean = sanitizeName(name);
+  if (!clean){ log("nombre vacio tras sanear: no se envia"); return Promise.resolve(); }
+  const bytes = new TextEncoder().encode(clean);   // solo ASCII -> 1 B/caracter
+  const buf = new Uint8Array(2 + bytes.length);    // [0x09][slot][nombre...]
+  buf[0] = CMD.SET_NAME; buf[1] = slot & 0xff; buf.set(bytes, 2);
+  return enqueueWrite(buf);
+}
+
+/* mismo saneo que el firmware: solo ASCII imprimible (0x20..0x7E),
+   sin espacios en los bordes, maximo 15 caracteres */
+function sanitizeName(name){
+  return String(name).replace(/[^\x20-\x7E]/g, "").trim().slice(0, 15);
 }
 
 /* --------------- CAPA 5: mapeo del slider y bloqueo ---------------- */
@@ -477,6 +531,14 @@ function renderVal(slot, vel){
                + (s.inv ? " inv" : "");
 }
 
+/* opciones del selector de rampa 0..15 (preset por locomotora, SET_RAMP) */
+function rampOptions(current){
+  let h = "";
+  for (let i = 0; i <= 15; i++)
+    h += `<option value="${i}"${(current ?? RAMP_DEFAULT) === i ? " selected" : ""}>${i}</option>`;
+  return h;
+}
+
 /* [2] sin comentarios dentro de los templates: el navegador cerraba
    <button> en el ">" del comentario y el texto salia suelto.        */
 function buildLocoCards(){
@@ -489,7 +551,8 @@ function buildLocoCards(){
     return `
 <div class="card${l.active ? "" : " off"}" id="card_${l.slot}">
   <div class="chead">
-    <span class="cname">${escapeHtml(l.name || ("slot " + l.slot))}</span>
+    <span class="cname" id="cname_${l.slot}">${escapeHtml(l.name || ("slot " + l.slot))}</span>
+    <button class="iconbtn" id="ren_${l.slot}" title="renombrar" aria-label="renombrar">&#9998;</button>
     <span class="cslot">#${l.slot}${l.active ? "" : " inactiva"}</span>
   </div>
 
@@ -502,9 +565,17 @@ function buildLocoCards(){
   <div class="marks"><span>-100</span><span>fino &plusmn;10</span><span>+100</span></div>
   <div class="lockmsg" id="lock_${l.slot}"></div>
 
+  <div class="ramprow">
+    <label for="ramp_${l.slot}">rampa</label>
+    <select id="ramp_${l.slot}" ${l.active ? "" : "disabled"} aria-label="preset de rampa del slot ${l.slot}">
+      ${rampOptions(l.ramp)}
+    </select>
+  </div>
+
   <div class="cbtns">
     <button id="stop_${l.slot}">&#9632; parada</button>
     <button id="inv_${l.slot}" class="${s.inv ? "on" : ""}">&#8646; inv</button>
+    <button id="hello_${l.slot}" class="ghost" title="forzar HELLO">hello</button>
     ${l.type === "min" ? `<button id="tune_${l.slot}" class="ghost">&#9881;</button>` : ""}
   </div>
 
@@ -584,6 +655,71 @@ function wireLoco(l){
     sendTuning(slot, 3, kms);
     log(`slot ${slot}: tuning min=${min} kick=${kick} kickMs=${kms}`);
   });
+
+  /* preset de rampa por locomotora (SET_RAMP 0x03). El preset viaja
+     tambien en cada SET_LOCO (rampForSlot), asi que se actualiza el
+     roster local al volo; el proximo volcado del control lo confirma. */
+  const rs = $(`ramp_${slot}`);
+  if (rs) rs.addEventListener("change", () => {
+    const r = clampInt(rs.value, 0, 15);
+    const entry = st.roster.find(x => x.slot === slot);
+    if (entry) entry.ramp = r;
+    sendCmd(CMD.SET_RAMP, slot, 0, r, 0);
+    log(`slot ${slot}: rampa ${r}`);
+  });
+
+  /* renombrado inline (SET_NAME 0x09): el lapiz abre un input;
+     Enter/blur confirma, Escape cancela */
+  const ren = $(`ren_${slot}`);
+  if (ren) ren.addEventListener("click", () => startRename(slot));
+
+  /* FORCE_HELLO 0x06: la loco re-emite 3 HELLO y vuelve al roster aun
+     si el control se habia reiniciado y no la veia */
+  const hb = $(`hello_${slot}`);
+  if (hb) hb.addEventListener("click", () => {
+    sendCmd(CMD.FORCE_HELLO, slot, 0, 0, 0);
+    log(`slot ${slot}: HELLO forzado`);
+  });
+}
+
+/* Renombrado inline: sustituye el nombre por un input; al confirmar se
+   manda SET_NAME (0x09) y se actualiza la UI con el nombre saneado
+   (reflejo optimista; el proximo volcado de roster lo confirmara).
+   Escape cancela; salir del campo (blur) confirma. */
+function startRename(slot){
+  const cname = $(`cname_${slot}`);
+  if (!cname || cname.dataset.editing === "1") return;  // ya en edicion
+  cname.dataset.editing = "1";
+  const entry = st.roster.find(x => x.slot === slot);
+  const actual = (entry && entry.name) || ("slot " + slot);
+  const inp = document.createElement("input");
+  inp.type = "text"; inp.value = actual;
+  inp.maxLength = 15; inp.className = "renameinput";
+  inp.setAttribute("aria-label", "nombre de la locomotora del slot " + slot);
+  cname.textContent = ""; cname.appendChild(inp);
+  inp.focus(); inp.select();
+  let done = false;
+  const finish = (send) => {
+    if (done) return;
+    done = true;
+    const clean = sanitizeName(inp.value);
+    let shown = actual;
+    if (send && clean && clean !== actual){
+      if (entry) entry.name = clean;      // reflejo optimista local
+      sendName(slot, clean);
+      log(`slot ${slot}: renombrada a "${clean}"`);
+      shown = clean;
+    }else if (send && !clean){
+      log(`slot ${slot}: nombre vacio, no se renombra`);
+    }
+    cname.textContent = shown;
+    delete cname.dataset.editing;
+  };
+  inp.addEventListener("keydown", e => {
+    if (e.key === "Enter"){ e.preventDefault(); finish(true); }
+    else if (e.key === "Escape"){ e.preventDefault(); finish(false); }
+  });
+  inp.addEventListener("blur", () => finish(true));  // salir del campo = confirmar
 }
 
 function clampInt(v, lo, hi){
