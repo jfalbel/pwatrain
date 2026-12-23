@@ -13,19 +13,33 @@
  * PROTOCOLO (espejo exacto de control_basico.ino, Capa A):
  *   Servicio : c10c0de0-0001-4000-8000-000100000001
  *   CMD      : ...0002  write (writeWithoutResponse), 5 bytes:
- *              [cmd:u8][slot:u8][speed:i8][ramp:u8][flags:u8=0]
+ *              [cmd:u8][slot:u8][speed:i8][ramp:u8][flags:u8]
  *              0x01 SET_LOCO | 0x02 ALL_STOP | 0x03 SET_RAMP
  *              0x04 MAINT_ON | 0x05 MAINT_OFF | 0x06 FORCE_HELLO
  *              0x07 GET_ROSTER | 0x08 SET_TUNING (loco_min)
  *   ROSTER   : ...0003  notify. JSON troceado en chunks de 180 B:
- *              {"loco":[{"mac":"AABBCCDDEEFF","name":"..","ramp":4,"active":true}]}
+ *              {"loco":[{"mac":"..","name":"..","ramp":4,"active":true,
+ *                        "type":"min","minDuty":15,"kickDuty":35,"kickMs":300}]}
+ *              (type/minDuty/kickDuty/kickMs solo presentes en loco_min)
  *   STATUS   : ...0004  notify cada 5 s:
  *              {"up":ms,"roster":N,"active":N,"maint":0/1,"seq":rafaga,"heap":B}
+ *
+ * NUEVO (esta sesion):
+ *   - Multi-locomotora: tarjeta compacta con TODAS las locos activas a la vez,
+ *     cada una con su propio slider de 0..100 (sin sentido; el sentido se fija
+ *     con un boton /FWD- /REV). PARADA GENERAL sigue deteniendo todo.
+ *   - Slider de doble resolucion: mitad de numeros pequenos (0..10) = ajuste
+ *     fino, mitad grande (10..100) = ajuste grueso. Se pudo elegir 1..9 por
+ *     primera vez.
+ *   - Cero magnético: al cruzar el 0 el slider se detiene 1 s y solo permite
+ *     deslizar en la direccion anterior (imposible cambiar de sentido de
+ *     golpe; el sentido se cambia con el boton, nunca arrastrando).
+ *   - Log oculto detras de un boton "log".
  * ===================================================================== -->
 <html lang="es">
 <head>
 <meta charset="utf-8"> <!-- acentos y enes correctos -->
-<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no"> <!-- ajuste a pantalla; sin zoom accidental al tocar el slider -->
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no"> <!-- ajuste a pantalla; sin zoom accidental al tocar los sliders -->
 <meta name="theme-color" content="#101418"> <!-- color de la barra del sistema en modo PWA -->
 <title>Loco Control</title> <!-- nombre que aparece en "Anadir a pantalla de inicio" -->
 <link rel="manifest" href='data:application/manifest+json,{"name":"Loco Control","short_name":"Loco","display":"standalone","start_url":".","theme_color":"%23101418","background_color":"%23101418"}'> <!-- manifest minimo inline: instala como PWA sin fichero extra -->
@@ -41,22 +55,42 @@
   button:disabled{opacity:.35}                               /* aspecto de desactivado */
   button.red{background:#a33}                                /* variante roja (parada general) */
   button.gray{background:#445}                               /* variante neutra */
-  select,input[type=range]{width:100%}                      /* controles a ancho completo */
+  button.mini{padding:8px 10px;font-size:13px;margin:2px}   /* boton pequeno (log, sentido) */
+  button.dirOn{background:#175}                              /* boton de sentido activo (marcado) */
   select{background:#000;color:#0f0;border:1px solid #333;border-radius:6px;  /* selector oscuro legible */
-         padding:10px;font-size:15px;margin:4px 0}
-  input[type=range]{accent-color:#2a6;height:44px}          /* slider con color de acento y zona tactil alta */
+         padding:10px;font-size:15px;margin:4px 0;width:100%}
   .row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}                /* filas flexibles */
   .small{font-size:12px;color:#9ab}                         /* texto secundario */
-  #speedVal{font-size:34px;font-weight:bold;min-width:90px;text-align:center} /* velocidad actual, muy visible */
   #conn{font-weight:bold}                                  /* estado de conexion destacado */
   .ok{color:#4d8}  .warn{color:#da5}  .bad{color:#e55}   /* colores de estado: ok / aviso / error */
-  #log{font-family:monospace;font-size:11px;color:#7a8;max-height:90px;        /* registro de depuracion compacto */
+
+  /* ---- Tarjeta compacta por locomotora ---- */
+  .locoCard{background:#141a20;border-radius:8px;padding:8px;margin:8px 0}  /* tarjeta interna mas oscura */
+  .locoHead{display:flex;align-items:center;gap:6px;margin-bottom:4px}     /* fila: nombre + botones sentido */
+  .locoName{font-weight:bold;font-size:14px;flex:1}        /* nombre de la loco */
+  .speedRow{display:flex;align-items:center;gap:8px}       /* fila: slider + valor */
+  .speedVal{font-size:20px;font-weight:bold;min-width:52px;text-align:center} /* valor actual de la loco */
+  .fineMark{font-size:10px;color:#678;text-align:center}  /* marca "ajuste fino" bajo la zona pequena */
+
+  /* ---- Sliders: pista visual con zona de ajuste fino marcada ---- */
+  input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:40px; /* pista alta (tactil) */
+    background:linear-gradient(to right,#123 0%,#123 10%,#2a6 10%,#2a6 100%);       /* 0..10% = zona fina */
+    border-radius:6px;outline:none;touch-action:none}        /* touch-action:none: sin scroll accidental */
+  input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;     /* thumb grande */
+    width:26px;height:34px;background:#e8e8e8;border-radius:6px;border:2px solid #101418;cursor:pointer}
+  input[type=range].zeroLock::-webkit-slider-thumb{background:#da5}  /* thumb naranja = cero magnetico activo */
+
+  /* ---- Log oculto ---- */
+  #logWrap{display:none}                                   /* oculto por defecto */
+  #log{font-family:monospace;font-size:11px;color:#7a8;max-height:140px;        /* registro de depuracion */
        overflow-y:auto;white-space:pre-wrap;word-break:break-all}
+  input[type=number]{background:#000;color:#0f0;border:1px solid #333;border-radius:4px; /* cajon de tuning */
+         padding:6px;width:80px;font-size:15px}
 </style>
 </head>
 <body>
 
-<h1>Loco Control <span id="conn" class="bad">desconectado</span></h1> <!-- titulo + indicador de enlace BLE -->
+<h1>BTE Control <span id="conn" class="bad">desconectado</span></h1> <!-- titulo + indicador de enlace BLE -->
 
 <!-- ============ TARJETA 1: CONEXION ============ -->
 <div class="card">
@@ -67,15 +101,14 @@
   <div id="status" class="small">Pulsa Conectar y elige "LOCO-CTRL".</div> <!-- mensajes de estado al usuario -->
 </div>
 
-<!-- ============ TARJETA 2: CONTROL DE UNA LOCOMOTORA ============ -->
+<!-- ============ TARJETA 2: CONTROL MULTIPLE ============ -->
 <div class="card">
-  <select id="locoSel"></select>                       <!-- selector de locomotora (se rellena con el roster) -->
-  <div class="row">
-    <div id="speedVal">0</div>                        <!-- valor numerico grande del slider -->
-    <input type="range" id="speed" min="-100" max="100" value="0" step="1"> <!-- velocidad -100..+100 (signo=sentido) -->
-  </div>
-  <div class="row">
-    <select id="ramp" title="preset de rampa (suavidad de transicion)">
+  <div class="small" style="margin-bottom:6px">Cada locomotora con su propio mando. Sentido: usa el boton
+    <b>/FWD</b> o <b>/REV</b>; el slider solo controla la velocidad (mitad pequena = ajuste fino).</div>
+  <div id="locoCards"></div>                          <!-- contenedor: una tarjeta compacta por loco activa -->
+  <div id="noLocos" class="small">Sin locomotoras. Conecta y espera al roster.</div>
+  <div class="row" style="margin-top:8px">
+    <select id="ramp" title="preset de rampa global (suavidad de transicion)" style="max-width:220px">
       <!-- 16 presets como en el firmware; el texto es orientativo (la tabla real vive en loco_v2) -->
       <option value="0">rampa: instantanea</option>
       <option value="1">rampa: muy rapida</option>
@@ -94,18 +127,18 @@
       <option value="14">rampa: personal 14</option>
       <option value="15">rampa: personal 15</option>
     </select>
+    <button id="btnHello" class="gray mini">Forzar HELLO</button> <!-- 0x06: re-anuncio (loco seleccionada = la primera) -->
+    <button id="btnMaint" class="gray mini">Mantenimiento: OFF</button> <!-- 0x04/0x05: SoftAP solo bajo demanda -->
   </div>
-  <div class="row">
-    <button id="btnHello" class="gray">Forzar HELLO</button> <!-- 0x06: re-anuncio de la loco seleccionada -->
-    <button id="btnMaint" class="gray">Mantenimiento: OFF</button> <!-- 0x04/0x05: SoftAP solo bajo demanda -->
-  </div>
-  <div class="small">Slider: negativo = marcha atras. El mando se envia al soltar o con 50 ms de throttle.</div>
 </div>
 
-<!-- ============ TARJETA 3: SALUD DEL SISTEMA ============ -->
+<!-- ============ TARJETA 3: SALUD + LOG OCULTO ============ -->
 <div class="card">
-  <div id="sysStatus" class="small">Sin datos de estado.</div> <!-- panel de STATUS (uptime, roster, seq, heap) -->
-  <div id="log"></div>                                 <!-- registro de depuracion (ultimos eventos BLE) -->
+  <div class="row">
+    <div id="sysStatus" class="small" style="flex:1">Sin datos de estado.</div> <!-- panel de STATUS -->
+    <button id="btnLog" class="gray mini">log</button>   <!-- boton para mostrar/ocultar el log -->
+  </div>
+  <div id="logWrap"><div id="log"></div></div>            <!-- log oculto detras del boton -->
 </div>
 
 <script>
@@ -119,31 +152,54 @@ const STATUS_UUID = "c10c0de0-0004-4000-8000-000100000001"; // notify: estado ca
 
 const CMD = { SET_LOCO:0x01, ALL_STOP:0x02, SET_RAMP:0x03,      // codigos de comando del protocolo
               MAINT_ON:0x04, MAINT_OFF:0x05,
-              FORCE_HELLO:0x06, GET_ROSTER:0x07 };
+              FORCE_HELLO:0x06, GET_ROSTER:0x07, SET_TUNING:0x08 };
 
 const THROTTLE_MS = 50;        // min. entre envios de SET_LOCO (el keepalive de 700 ms renueva el dead-man)
-const DEADZONE    = 5;         // zona muerta del slider: |v|<=5 se manda como 0 (no mandar ruido)
 const ROSTER_MAX_BUF = 16384;  // techo del buffer de reensamblado (16 KB): si se pasa, se descartara
+const STALE_MS    = 12000;     // umbral "control sin emitir". DEBE ser > periodo de STATUS (5 s): con 2 s
+                               // el vigilar disparaba el aviso en cada hueco entre notifies (falsos
+                               // positivos, uno por segundo) y el siguiente STATUS lo borraba de golpe.
+const ROSTER_REASK_MS = 4000;  // min. entre re-peticiones automaticas de GET_ROSTER (autocuracion)
+
+/* ---- Sliders de velocidad: doble resolucion + cero magnetico ----
+ * El slider va de 0 a 100 pero la MAYORIA del recorrido fisico (50%) cubre
+ * solo 0..10 (ajuste fino), y la otra mitad cubre 10..100 (grueso):
+ *   valor 0..50   -> velocidad 0..10   (cada px = 0.2 de velocidad)
+ *   valor 50..100 -> velocidad 10..100 (cada px = 1.8 de velocidad)
+ * CERO MAGNETICO: al cruzar hacia 0, el slider se bloquea en 0 durante
+ * ZERO_LOCK_MS (1 s) y SOLO permite alejarse en la direccion anterior.
+ * asi es IMPOSIBLE cambiar de sentido arrastrando a traves del 0: el
+ * sentido se cambia con los botones /FWD y /REV, nunca con el dedo. */
+const ZERO_LOCK_MS = 1000;    // duracion del bloqueo en el cero
+const FINE_MAX_PX  = 50;      // posicion del slider que corresponde a velocidad 10
 
 /* =====================================================================
  * CAPA 2 - ESTADO GLOBAL DE LA APP
  * ===================================================================== */
 let device = null;             // objeto BluetoothDevice de Web Bluetooth
 let cmdChar = null;            // caracteristica CMD (para escribir comandos)
-let roster = [];               // roster actual: array de {mac,name,ramp,active} (indice = slot)
+let roster = [];               // roster actual: array de {mac,name,ramp,active,type?} (indice = slot)
 let rosterBuf = "";            // buffer de reensamblado de chunks del roster
-let selectedSlot = 0;          // slot de locomotora seleccionado en la UI
 let maintOn = false;           // estado del SoftAP de mantenimiento (espejo del 0x04/0x05)
-let lastSendMs = 0;            // timestamp del ultimo SET_LOCO enviado (throttle)
-let pendingTimer = null;       // timer del envio diferido del throttle (envio final garantizado)
 let lastSeq = -1;              // ultimo numero de rafaga visto en STATUS (vigila que el control emita)
 let lastSeqMs = 0;             // timestamp del ultimo avance de seq
-const decoder = new TextDecoder(); // decodificador UTF-8 de los chunks del roster
+let lastRosterReqMs = 0;       // timestamp del ultimo GET_ROSTER para la autocuracion
+const rosterDecoder = new TextDecoder(); // decodificador UTF-8 CON ESTADO de los chunks del roster
+const statusDecoder = new TextDecoder(); // decoder separado para STATUS (no corrompe el del roster)
+
+/* Estado por locomotora (indice de roster = slot). Se crea un objeto por loco:
+ *   dir:       +1 / -1 / 0 (sentido elegido con botones; 0 = parada)
+ *   vel:       0..100 (velocidad con signo aplicado: dir*vel)
+ *   lockDir:   direccion "anterior" durante el cero magnetico (o null)
+ *   lockUntil: timestamp hasta el que dura el bloqueo en cero
+ *   lastSendMs / pendingTimer: throttle de envio propio de cada loco
+ *   el:        referencias DOM de sus controles (slider, valor, botones) */
+const locoState = [];
 
 /* ---- referencias a elementos del DOM (una sola vez) ---- */
 const $ = id => document.getElementById(id);           // atajo para getElementById
 const elConn=$("conn"), elStatus=$("status"), elSys=$("sysStatus"), elLog=$("log");
-const elSel=$("locoSel"), elSpeed=$("speed"), elSpeedVal=$("speedVal"), elRamp=$("ramp");
+const elCards=$("locoCards"), elNoLocos=$("noLocos"), elRamp=$("ramp");
 const elBtnConnect=$("btnConnect"), elBtnStop=$("btnStop"), elBtnHello=$("btnHello"), elBtnMaint=$("btnMaint");
 
 /* =====================================================================
@@ -159,7 +215,7 @@ function setConn(state, text){        // actualiza el indicador de conexion
   elConn.textContent = text;         // texto visible
 }
 function setStatus(text){             // mensaje informativo bajo los botones
-  elStatus.textContent = text;       // simplesto: cambiar texto
+  elStatus.textContent = text;       // simplemente: cambiar texto
 }
 
 /* =====================================================================
@@ -171,40 +227,216 @@ async function sendCmd(cmd, slot=0, speed=0, ramp=0, flags=0){
   buf[0] = cmd;                                       // codigo de comando
   buf[1] = slot;                                      // indice de slot (0 si no aplica)
   buf[2] = speed < 0 ? (256 + speed) : speed;         // entero con signo en complemento a 2 (i8 del firmware)
-  buf[3] = ramp & 0xFF;                               // rampa (SET_TUNING usa byte completo)
-  buf[4] = flags & 0x0F;                              // flags (SET_TUNING: bits 0..3 = byte alto kickMs)
+  buf[3] = ramp & 0xFF;                               // rampa (SET_TUNING usa este byte completo)
+  buf[4] = flags & 0x0F;                              // flags (SET_TUNING: bits 0..3 = byte alto de kickMs)
   try {
     await cmdChar.writeValueWithoutResponse(buf);     // escritura sin respuesta (menor latencia)
   } catch(e){ log("error write: " + e.message); }    // error de enlace: registrar
 }
 
-/* sendSpeedThrottled: envio de SET_LOCO con throttle + envio final garantizado.
- * Si el usuario mueve el slider muy rapido, se acumula: se manda ahora (o se
- * programa uno dentro del throttle) y SIEMPRE queda uno pendiente que manda el
- * ultimo valor cuando pasa el throttle. Nunca se pierde el ultimo valor. */
-function sendSpeedThrottled(){
-  const now = performance.now();                      // tiempo actual en ms
-  const send = () => {                               // funcion de envio real
-    lastSendMs = performance.now();                  // actualizar marca de tiempo
-    pendingTimer = null;                             // ya no hay envio pendiente
-    const v = parseInt(elSpeed.value, 10);          // valor del slider
-    const sp = Math.abs(v) <= DEADZONE ? 0 : v;     // zona muerta: ±5 -> 0
-    const ramp = parseInt(elRamp.value, 10);        // preset de rampa elegido
-    elSpeedVal.textContent = sp;                    // reflejar en el numero grande
-    sendCmd(CMD.SET_LOCO, selectedSlot, sp, ramp);  // 0x01 al control
+/* sendTuning: envia un ajuste de tuning (SET_TUNING 0x08) para una loco_min.
+ * campo: 1=minDuty, 2=kickDuty, 3=kickMs.  valor: entero (kickMs <= 2000).
+ * Empaquetado: valor byte bajo -> ramp (buf[3]); valor bits 8..11 -> flags (buf[4]). */
+async function sendTuning(slot, campo, valor){
+  if (!cmdChar){ log("sendTuning: sin conexion, descartado"); return; }
+  const l = roster[slot];                            // locomotora objetivo
+  if (!l || l.type !== "min"){ log("sendTuning: la seleccion no es loco_min"); return; } // validacion
+  const vLow  = valor & 0xFF;                         // byte bajo (0..255)
+  const vHigh = (valor >> 8) & 0x0F;                 // bits 8..11 (kickMs max 2000 cabe en 12 bits)
+  await sendCmd(CMD.SET_TUNING, slot, campo, vLow, vHigh); // 0x08
+  log(`SET_TUNING slot ${slot} campo ${campo} = ${valor}`); // registrar
+}
+
+/* =====================================================================
+ * CAPA 5 - MAPEO SLIDER <-> VELOCIDAD (doble resolucion) y ENVIO
+ * ===================================================================== */
+/* posToVel: posicion del slider (0..100) a velocidad (0..100).
+ * Mitad inferior (0..50) = ajuste fino 0..10; mitad superior = grueso 10..100. */
+function posToVel(pos){
+  if (pos <= FINE_MAX_PX) return Math.round(pos / FINE_MAX_PX * 10);       // 0..10 en la mitad fina
+  return Math.round(10 + (pos - FINE_MAX_PX) / (100 - FINE_MAX_PX) * 90); // 10..100 en la gruesa
+}
+/* velToPos: velocidad (0..100) a posicion del slider (inverso de posToVel). */
+function velToPos(vel){
+  if (vel <= 10) return Math.round(vel / 10 * FINE_MAX_PX);                // zona fina
+  return Math.round(FINE_MAX_PX + (vel - 10) / 90 * (100 - FINE_MAX_PX)); // zona gruesa
+}
+
+/* sendLocoSpeed(slot): envia SET_LOCO (0x01) con la velocidad actual de la loco,
+ * con throttle de 50 ms y envio final garantizado (nunca se pierde el ultimo). */
+function sendLocoSpeed(slot){
+  const st = locoState[slot];                       // estado de la loco
+  if (!st) return;                                 // sin estado: no hacer nada
+  const now = performance.now();                  // tiempo actual en ms
+  const send = () => {                            // funcion de envio real
+    st.lastSendMs = performance.now();            // actualizar marca de tiempo
+    st.pendingTimer = null;                       // ya no hay envio pendiente
+    const vel = posToVel(parseInt(st.el.slider.value, 10)); // velocidad mapeada
+    st.vel = vel;                                 // guardar estado
+    st.el.val.textContent = st.dir * vel;         // reflejar en el numero (con signo de sentido)
+    const sp = st.dir * vel;                      // velocidad con signo aplicada
+    const ramp = parseInt(elRamp.value, 10);      // preset de rampa global
+    sendCmd(CMD.SET_LOCO, slot, sp, ramp);        // 0x01 al control
   };
-  if (now - lastSendMs >= THROTTLE_MS){             // ¿han pasado >=50 ms desde el ultimo envio?
-    send();                                         // enviar ya
-  } else if (!pendingTimer){                        // ¿dentro del throttle y sin envio pendiente?
-    pendingTimer = setTimeout(send, THROTTLE_MS - (now - lastSendMs)); // programar el ultimo envio
+  if (now - st.lastSendMs >= THROTTLE_MS){        // ¿han pasado >=50 ms desde el ultimo envio?
+    send();                                       // enviar ya
+  } else if (!st.pendingTimer){                   // ¿dentro del throttle y sin envio pendiente?
+    st.pendingTimer = setTimeout(send, THROTTLE_MS - (now - st.lastSendMs)); // programar el ultimo envio
   }
 }
 
 /* =====================================================================
- * CAPA 5 - ROSTER: reensamblado de chunks y render de la UI
+ * CAPA 6 - TARJETAS DE LOCOMOTORA (una por loco activa, multi-control)
+ * ===================================================================== */
+/* buildLocoCards: reconstruye las tarjetas de control a partir del roster.
+ * Solo se crean tarjetas para locos ACTIVAS (active !== false). Cada tarjeta
+ * conserva su estado (velocidad, sentido) si la loco sigue existiendo. */
+function buildLocoCards(){
+  const prevStates = locoState.slice();           // conservar estados anteriores
+  locoState.length = 0;                           // vaciar tabla de estados
+  elCards.innerHTML = "";                         // vaciar contenedor
+  let n = 0;                                      // tarjetas creadas
+  roster.forEach((l, slot) => {                   // recorrer roster completo (con su slot real)
+    if (l.active === false) return;              // loco excluida: sin tarjeta
+    n++;                                          // contar tarjetas
+    elNoLocos.style.display = "none";            // hay locos: ocultar aviso "sin locomotoras"
+
+    /* --- estado de la loco (recuperar el anterior si existe) --- */
+    const old = prevStates[slot];                // estado previo del mismo slot
+    const st = {
+      dir: old ? old.dir : 0,                    // sentido conservado (o parado)
+      vel: old ? old.vel : 0,                    // velocidad conservada
+      lockDir: null, lockUntil: 0,               // sin bloqueo activo
+      lastSendMs: 0, pendingTimer: null,         // throttle limpio
+      el: {}                                     // referencias DOM (se rellenan abajo)
+    };
+    locoState[slot] = st;                        // guardar en la tabla por slot
+
+    /* ---构造 tarjeta--- */
+    const card = document.createElement("div"); // contenedor de la tarjeta
+    card.className = "locoCard";                 // estilo de tarjeta compacta
+    card.innerHTML = `
+      <div class="locoHead">
+        <div class="locoName">${l.name}${l.type === "min" ? " [min]" : ""}</div>
+        <button class="gray mini btnFwd">/FWD</button>   <!-- sentido adelante -->
+        <button class="gray mini btnRev">/REV</button>   <!-- sentido atras -->
+        <button class="gray mini btnStopL">■</button>    <!-- parada local de esta loco -->
+        <button class="gray mini btnTune" title="ajuste">⚙</button> <!-- abrir panel de tuning -->
+      </div>
+      <div class="speedRow">
+        <div class="speedVal">0</div>            <!-- velocidad actual con signo -->
+        <div style="flex:1">
+          <input type="range" class="spd" min="0" max="100" value="0"> <!-- slider 0..100 (mapeo doble) -->
+          <div class="fineMark">|← ajuste fino 0-10 →|← ajuste grueso 10-100 →|</div>
+        </div>
+      </div>`;
+    elCards.appendChild(card);                    // anadir al contenedor
+
+    /* --- referencias DOM del estado --- */
+    st.el.slider = card.querySelector(".spd");   // slider de velocidad
+    st.el.val    = card.querySelector(".speedVal"); // numero de velocidad
+    st.el.fwd    = card.querySelector(".btnFwd"); // boton /FWD
+    st.el.rev    = card.querySelector(".btnRev"); // boton /REV
+    st.el.stopL  = card.querySelector(".btnStopL"); // boton parada local
+
+    /* --- refleja el estado conservado (si lo hay) --- */
+    st.el.slider.value = velToPos(st.vel);       // posicion del slider segun velocidad
+    st.el.val.textContent = st.dir * st.vel;     // numero con signo
+    updateDirButtons(st);                        // marcar boton de sentido activo
+
+    /* --- eventos del slider con CERO MAGNETICO ---
+     * Al llegar a 0 arrastrando: se bloquea en 0 durante ZERO_LOCK_MS y solo
+     * se permite alejarse en la direccion anterior (lockDir). Imposible cruzar
+     * el 0 de golpe y cambiar de sentido arrastrando. El sentido SOLO se
+     * cambia con los botones /FWD y /REV. */
+    st.el.slider.addEventListener("input", () => {
+      const now = performance.now();             // tiempo actual
+      let pos = parseInt(st.el.slider.value, 10); // posicion cruda del slider
+      const locked = now < st.lockUntil;         // ¿bloqueo en cero activo?
+      if (pos === 0){                            // ¿el usuario ha llegado justo a 0?
+        if (!locked){                            // si no estabamos bloqueados:
+          st.lockDir = st.dir !== 0 ? st.dir : (st.lastNonZeroDir || 1); // direccion anterior
+          st.lockUntil = now + ZERO_LOCK_MS;    // activar bloqueo 1 s
+          st.el.slider.classList.add("zeroLock"); // thumb naranja = bloqueado
+        }
+        st.dir = st.lockDir || st.dir;          // mantener el sentido anterior
+        st.el.slider.value = 0;                  // fijar en 0 (el bloqueo impide salir en otro sentido)
+      } else if (locked){                        // ¿bloqueado y el usuario intenta moverse?
+        const away = st.lockDir || 1;            // direccion permitida (la anterior)
+        if ((away > 0 && pos < 0) || (away < 0 && pos > 0)){ // ¿intenta el sentido PROHIBIDO?
+          st.el.slider.value = 0;                // forzar de vuelta a 0 (no se puede cambiar)
+        } else {
+          st.dir = away;                         // se mueve en la direccion permitida: OK
+          st.el.slider.classList.remove("zeroLock"); // desbloquear visualmente
+        }
+      } else {
+        st.dir = st.dir || (pos > 0 ? 1 : -1);  // movimiento normal: sentido = signo de la velocidad
+        st.lastNonZeroDir = st.dir;             // recordar ultima direccion no cero
+        st.el.slider.classList.remove("zeroLock"); // sin bloqueo
+      }
+      sendLocoSpeed(slot);                       // enviar (throttle 50 ms)
+    });
+    st.el.slider.addEventListener("change", () => sendLocoSpeed(slot)); // al soltar: envio final
+
+    /* --- botones de sentido: unico modo de CAMBIAR de marcha --- */
+    st.el.fwd.addEventListener("click", () => {  // /FWD: sentido adelante
+      st.lockUntil = 0; st.el.slider.classList.remove("zeroLock"); // quitar bloqueo
+      st.dir = 1; st.lastNonZeroDir = 1;         // fijar sentido
+      updateDirButtons(st);                      // refrescar marcados
+      sendLocoSpeed(slot);                       // reenviar con el nuevo sentido
+    });
+    st.el.rev.addEventListener("click", () => {  // /REV: sentido atras
+      st.lockUntil = 0; st.el.slider.classList.remove("zeroLock"); // quitar bloqueo
+      st.dir = -1; st.lastNonZeroDir = -1;       // fijar sentido
+      updateDirButtons(st);                      // refrescar marcados
+      sendLocoSpeed(slot);                       // reenviar con el nuevo sentido
+    });
+    st.el.stopL.addEventListener("click", async () => { // parada local de ESTA loco
+      st.lockUntil = 0; st.el.slider.classList.remove("zeroLock"); // quitar bloqueo
+      st.vel = 0; st.dir = 0;                    // parado
+      st.el.slider.value = 0; st.el.val.textContent = "0"; // reset visual
+      updateDirButtons(st);                      // desmarcar sentidos
+      await sendCmd(CMD.SET_LOCO, slot, 0, parseInt(elRamp.value, 10)); // 0x01 con 0
+      log("parada local slot " + slot);          // registrar
+    });
+    /* boton de tuning: solo para loco_min; abre el panel con sus valores */
+    card.querySelector(".btnTune").addEventListener("click", () => openTunePanel(slot));
+  });
+  elNoLocos.style.display = n > 0 ? "none" : "block"; // si no hay tarjetas, mostrar aviso
+}
+
+/* updateDirButtons: marca visualmente que sentido está activo (/FWD o /REV). */
+function updateDirButtons(st){
+  st.el.fwd.classList.toggle("dirOn", st.dir === 1);   // /FWD activo
+  st.el.rev.classList.toggle("dirOn", st.dir === -1);  // /REV activo
+}
+
+/* =====================================================================
+ * CAPA 7 - PANEL DE TUNING (loco_min): se abre con el boton ⚙ de la tarjeta
+ * ===================================================================== */
+let tuneSlot = -1;             // slot de la loco cuyo tuning se esta editando (-1 = cerrado)
+function openTunePanel(slot){
+  const l = roster[slot];      // locomotora
+  if (!l || l.type !== "min"){ setStatus("El ajuste solo existe en locomotoras [min]"); return; }
+  tuneSlot = slot;             // registrar objetivo
+  $("tuneName").textContent = l.name; // titulo con el nombre
+  $("tMinDuty").value  = l.minDuty  ?? 15;  // cargar duty minimo actual
+  $("tKickDuty").value = l.kickDuty ?? 35;  // cargar duty de kick actual
+  $("tKickMs").value   = l.kickMs   ?? 300; // cargar duracion de kick actual
+  $("tunePanel").style.display = "block";   // mostrar panel
+}
+function closeTunePanel(){     // cierra el panel de tuning
+  $("tunePanel").style.display = "none";    // ocultar
+  tuneSlot = -1;                            // limpiar objetivo
+}
+
+/* =====================================================================
+ * CAPA 8 - ROSTER: reensamblado de chunks y autocuracion
  * ===================================================================== */
 function onRosterNotify(ev){             // callback de cada chunk del CHAR_ROSTER
-  rosterBuf += decoder.decode(ev.target.value, { stream: true }); // acumular (stream: trozos UTF-8 partidos)
+  const raw = rosterDecoder.decode(ev.target.value, { stream: true }); // acumular (stream: trozos partidos)
+  log("roster chunk " + raw.length + " B: " + raw.slice(0, 50));      // diagnostico
+  rosterBuf += raw;                            // unir al buffer
   if (rosterBuf.length > ROSTER_MAX_BUF){         // ¿buffer desbocado (chunk perdido)?
     rosterBuf = ""; log("roster: buffer descartado (demasiado largo)"); return; // reiniciar
   }
@@ -213,58 +445,55 @@ function onRosterNotify(ev){             // callback de cada chunk del CHAR_ROST
   catch(e){ return; }                           // no: faltan chunks, esperar mas
   rosterBuf = "";                              // roster completo: limpiar buffer
   roster = data.loco || [];                     // guardar array de locomotoras
+  if (!Array.isArray(roster)) roster = [];       // proteccion: JSON sin array loco[]
+  lastRosterReqMs = performance.now();          // registrar recepcion (frena la autocuracion)
   log("roster recibido: " + roster.length + " locomotoras");
-  renderRoster();                               // redibujar la UI
-}
-
-function renderRoster(){                    // reconstruye el selector de locomotoras
-  const prev = selectedSlot;                   // recordar la seleccion actual
-  elSel.innerHTML = "";                        // vaciar selector
-  roster.forEach((l, i) => {                    // una opcion por locomotora
-    const opt = document.createElement("option"); // opcion nueva
-    opt.value = i;                               // indice = slot del firmware
-    opt.textContent = `${l.name}${l.active ? "" : " (inactiva)"}`; // nombre + aviso si excluida
-    elSel.appendChild(opt);                       // anadir al selector
-  });
-  selectedSlot = (prev < roster.length) ? prev : 0; // mantener seleccion si sigue existiendo
-  elSel.value = selectedSlot;                    // aplicar seleccion
-}
-
-function onSelectLoco(){                   // callback al cambiar de locomotora
-  selectedSlot = parseInt(elSel.value, 10);  // nuevo slot seleccionado
-  elSpeed.value = 0; elSpeedVal.textContent = "0"; // resetear slider a 0 al cambiar de loco
-  if (roster[selectedSlot]) elRamp.value = roster[selectedSlot].ramp ?? 4; // reflejar su rampa guardada
+  buildLocoCards();                             // redibujar las tarjetas de control
 }
 
 /* =====================================================================
- * CAPA 6 - STATUS: panel de salud + vigilancia del seq (control vivo)
+ * CAPA 9 - STATUS: panel de salud, vigilancia del seq y autocuracion roster
  * ===================================================================== */
 function onStatusNotify(ev){              // callback del CHAR_STATUS (cada 5 s)
   let st;                                     // objeto de estado
-  try { st = JSON.parse(decoder.decode(ev.target.value)); } // parsear JSON
+  try { st = JSON.parse(statusDecoder.decode(ev.target.value)); } // parsear (decoder propio)
   catch(e){ return; }                        // no parseable: ignorar
-  elSys.textContent =                        // panel de salud
+  elSys.textContent =                        // panel de salud (se reescribe entero: borra avisos viejos)
     `uptime ${(st.up/1000).toFixed(0)}s | roster ${st.roster} | activas ${st.active} | ` +
     `seq ${st.seq} | heap ${(st.heap/1024).toFixed(0)} KB | maint ${st.maint ? "ON" : "off"}`;
+  elSys.className = "small";                // limpiar marca de aviso al recibir datos frescos
   if (st.seq !== lastSeq){                  // ¿el control ha emitido una rafaga nueva?
     lastSeq = st.seq; lastSeqMs = performance.now(); // reiniciar vigilancia
+  }
+  // AUTOCURACION del roster: si el control tiene mas locos de las que nuestra
+  // UI ha recibido (chunk perdido, GET_ROSTER antes de tiempo, reconexion...),
+  // volver a pedirlo. Sin esto, las tarjetas se quedaban vacias con "roster 1"
+  // en el panel de salud. Max. una re-peticion cada ROSTER_REASK_MS.
+  const now = performance.now();
+  if (cmdChar && st.roster > roster.length && (now - lastRosterReqMs) > ROSTER_REASK_MS){
+    lastRosterReqMs = now;                  // frenar re-peticiones
+    log("STATUS dice " + st.roster + " pero la UI tiene " + roster.length + ": re-pidiendo roster");
+    sendCmd(CMD.GET_ROSTER);                // 0x07 de nuevo
   }
 }
 
 /* watcherSeq: intervalo (independiente de los notifies) que avisa si el control
  * deja de emitir marcos: senal de que el ESP32 del control ha dejado de trabajar
- * (las locomotoras haran dead-man a 1 s, parada segura, pero aviso aqui). */
+ * (las locomotoras haran dead-man a 1 s, parada segura, pero aviso aqui).
+ * CORRECCION: el umbral (STALE_MS=12 s) es MAYOR que el periodo de STATUS (5 s);
+ * con 2 s el aviso se disparaba en cada hueco entre notifies (falsos positivos,
+ * uno por segundo) y el siguiente STATUS lo borraba de golpe ("aparecen de uno
+ * en uno y se quitan todos a la vez"). Ahora ademas se anade UNA sola vez. */
 setInterval(() => {
   if (!cmdChar || !lastSeqMs) return;                    // sin conexion o sin datos: no vigilar
-  const stale = performance.now() - lastSeqMs > 2000;   // ¿>2 s sin rafagas nuevas?
+  const stale = performance.now() - lastSeqMs > STALE_MS; // ¿>12 s sin rafagas nuevas?
   elSys.className = stale ? "small warn" : "small";     // marcar el panel
-  if (stale && !elSys.textContent.includes("AVISO")) { // ¿falta el aviso?
+  if (stale && !elSys.textContent.includes("AVISO"))   // ¿falta el aviso? (evita duplicados)
     elSys.textContent += "  |  AVISO: control sin emitir"; // texto de aviso (una sola vez)
-  }
 }, 1000);                                                // revisar cada segundo
 
 /* =====================================================================
- * CAPA 7 - CONEXION BLE (Web Bluetooth)
+ * CAPA 10 - CONEXION BLE (Web Bluetooth)
  * ===================================================================== */
 async function connect(){                   // flujo completo de conexion
   if (!navigator.bluetooth){                // ¿navegador sin Web Bluetooth?
@@ -291,7 +520,13 @@ async function connect(){                   // flujo completo de conexion
     setStatus(device.name || "LOCO-CTRL");  // mostrar nombre del dispositivo
     log("conectado a " + (device.name || "LOCO-CTRL"));
     rosterBuf = "";                         // limpiar buffer de roster (sesion nueva)
+    roster = []; lastSeq = -1; lastSeqMs = 0; // limpiar datos de la sesion anterior
+    locoState.length = 0;                  // limpiar estados de locomotoras
+    elCards.innerHTML = "";                // limpiar tarjetas
+    elNoLocos.style.display = "block";     // mostrar aviso "sin locomotoras"
+    await new Promise(r => setTimeout(r, 300)); // dar aire a las suscripciones GATT antes de pedir datos
     await sendCmd(CMD.GET_ROSTER);          // pedir el roster (0x07)
+    lastRosterReqMs = performance.now();    // registrar el pedido (la autocuracion espera ROSTER_REASK_MS)
   } catch(e){
     setConn("bad", "desconectado");         // indicador rojo
     setStatus("Error de conexion: " + e.message); // detalle del error
@@ -301,13 +536,17 @@ async function connect(){                   // flujo completo de conexion
 
 function onDisconnected(){                 // el ESP32 se apago / salio de rango / se fue a mantenimiento
   cmdChar = null;                          // invalidar caracteristicas
+  device = null;                          // CLAVE: liberar la referencia vieja. Conservando el objeto
+                                         // device anterior, Chrome a veces NO vuelve a listar el equipo
+                                         // en requestDevice() (simptoma "no aparece al reconectar").
+                                         // Con device=null el proximo "Conectar" hace un escaneo limpio.
   setConn("bad", "desconectado");          // indicador rojo
   setStatus("Enlace BLE perdido. Pulsa Conectar al volver."); // instrucciones
   log("desconectado");                     // registrar
 }
 
 /* =====================================================================
- * CAPA 8 - CABLEADO DE LA UI (event listeners)
+ * CAPA 11 - CABLEADO DE LA UI (event listeners globales)
  * ===================================================================== */
 elBtnConnect.addEventListener("click", () => {  // boton Conectar
   if (device && device.gatt.connected){        // ¿ya conectado? entonces es "desconectar"
@@ -316,14 +555,21 @@ elBtnConnect.addEventListener("click", () => {  // boton Conectar
     connect();                                 // flujo de conexion
   }
 });
-elBtnStop.addEventListener("click", async () => { // PARADA GENERAL (siempre visible)
-  await sendCmd(CMD.ALL_STOP);                    // 0x02: todas las activas a 0
-  elSpeed.value = 0; elSpeedVal.textContent = "0"; // reset visual del slider
-  log("PARADA GENERAL enviada");                   // registrar
+elBtnStop.addEventListener("click", async () => { // PARADA GENERAL (todas las locos)
+  for (let slot = 0; slot < roster.length; slot++){ //的每一 loco activa
+    const st = locoState[slot];              // su estado
+    if (!st) continue;                       // sin tarjeta: saltar
+    st.lockUntil = 0; st.vel = 0;            // quitar bloqueo y velocidad
+    st.el.slider.value = 0; st.el.val.textContent = "0"; // reset visual
+    st.el.slider.classList.remove("zeroLock"); // desbloquear
+    await sendCmd(CMD.SET_LOCO, slot, 0, parseInt(elRamp.value, 10)); // 0x01 con 0
+  }
+  log("PARADA GENERAL enviada");             // registrar
 });
-elBtnHello.addEventListener("click", () => {      // Forzar HELLO de la loco seleccionada
-  sendCmd(CMD.FORCE_HELLO, selectedSlot);          // 0x06
-  log("FORCE_HELLO slot " + selectedSlot);         // registrar
+elBtnHello.addEventListener("click", () => {      // Forzar HELLO (primera loco del roster)
+  if (!roster.length){ log("FORCE_HELLO: roster vacio"); return; }
+  sendCmd(CMD.FORCE_HELLO, 0);                   // 0x06 sobre el slot 0
+  log("FORCE_HELLO slot 0");                    // registrar
 });
 elBtnMaint.addEventListener("click", async () => { // Alternar modo mantenimiento
   maintOn = !maintOn;                              // cambiar estado local
@@ -333,17 +579,35 @@ elBtnMaint.addEventListener("click", async () => { // Alternar modo mantenimient
     "SoftAP activo: conecta tu WiFi a LOCO-CTRL-MANT (locomotion) y abre http://192.168.4.1" :
     "Mantenimiento apagado");                       // instrucciones segun el caso
 });
-elSel.addEventListener("change", onSelectLoco);    // cambio de locomotora
-elSpeed.addEventListener("input", sendSpeedThrottled); // movimiento del slider (throttle 50 ms)
-elSpeed.addEventListener("change", sendSpeedThrottled); // al soltar: envio final garantizado
-elRamp.addEventListener("change", () => {          // cambio de preset de rampa
-  const v = parseInt(elSpeed.value, 10);           // velocidad actual del slider
-  const sp = Math.abs(v) <= DEADZONE ? 0 : v;      // zona muerta
-  sendCmd(CMD.SET_LOCO, selectedSlot, sp, parseInt(elRamp.value, 10)); // 0x01 con rampa nueva
+$("btnLog").addEventListener("click", () => {        // boton log: mostrar/ocultar
+  const w = $("logWrap");                          // contenedor del log
+  w.style.display = w.style.display === "none" ? "block" : "none"; // alternar
+});
+$("btnTuneClose").addEventListener("click", closeTunePanel); // cerrar panel de tuning
+$("btnTuneSend").addEventListener("click", async () => { // boton "Enviar ajuste" del panel tuning
+  if (tuneSlot < 0) return;                       // sin objetivo: no hacer nada
+  const minDuty  = parseInt($("tMinDuty").value, 10);  // leer duty minimo
+  const kickDuty = parseInt($("tKickDuty").value, 10); // leer duty de kick
+  const kickMs   = parseInt($("tKickMs").value, 10);   // leer duracion de kick
+  // Validar rangos antes de enviar (mismos limites que el firmware loco_min)
+  if (!(minDuty  >= 1 && minDuty  <= 50)){   log("minDuty fuera de rango (1..50)");   return; }
+  if (!(kickDuty >= 1 && kickDuty <= 100)){ log("kickDuty fuera de rango (1..100)"); return; }
+  if (!(kickMs   >= 0 && kickMs   <= 2000)){ log("kickMs fuera de rango (0..2000)");  return; }
+  // Enviar los 3 parametros como comandos SET_TUNING separados (con pausa entre ellos)
+  await sendTuning(tuneSlot, 1, minDuty);            // campo 1: minDuty
+  await new Promise(r => setTimeout(r, 60));         // pausa entre comandos BLE
+  await sendTuning(tuneSlot, 2, kickDuty);           // campo 2: kickDuty
+  await new Promise(r => setTimeout(r, 60));         // pausa
+  await sendTuning(tuneSlot, 3, kickMs);             // campo 3: kickMs
+  setStatus("Ajuste enviado a la locomotora (se guarda en NVS)"); // feedback
+  // Reflejar los nuevos valores en el roster local (para que la proxima vez
+  // que se abra el panel salgan los actualizados, sin esperar al roster nuevo)
+  const l = roster[tuneSlot];                    // locomotora
+  if (l){ l.minDuty = minDuty; l.kickDuty = kickDuty; l.kickMs = kickMs; }
 });
 
 /* =====================================================================
- * CAPA 9 - SERVICE WORKER (cache offline) y arranque
+ * CAPA 12 - SERVICE WORKER (cache offline) y arranque
  * ===================================================================== */
 if ("serviceWorker" in navigator){                    // ¿navegador con soporte?
   navigator.serviceWorker.register("sw.js")           // registrar el worker hermano
@@ -353,5 +617,31 @@ if ("serviceWorker" in navigator){                    // ¿navegador con soporte
 setConn("bad", "desconectado");                       // estado inicial
 log("PWA lista. Requisitos: Chrome Android + Web Bluetooth."); // mensaje de bienvenida
 </script>
+
+<!-- ============ PANEL DE TUNING (overlay, se abre con el boton ⚙) ============ -->
+<div id="tunePanel" style="display:none;position:fixed;top:0;left:0;right:0;bottom:0;
+     background:#101418ee;z-index:10;padding:20px;overflow-y:auto">
+  <div class="card" style="max-width:480px;margin:0 auto">
+    <h3 style="margin:0 0 10px">Ajuste loco_min: <span id="tuneName"></span></h3>
+    <div class="small" style="margin-bottom:8px">Parametros de arranque sin BEMF. Se guardan en NVS de la loco.</div>
+    <div class="row" style="margin-bottom:6px">
+      <label style="min-width:110px">minDuty (%)</label>
+      <input type="number" id="tMinDuty" min="1" max="50">   <!-- duty minimo de arranque (1..50) -->
+    </div>
+    <div class="row" style="margin-bottom:6px">
+      <label style="min-width:110px">kickDuty (%)</label>
+      <input type="number" id="tKickDuty" min="1" max="100"> <!-- duty del pulso de arranque (1..100) -->
+    </div>
+    <div class="row" style="margin-bottom:6px">
+      <label style="min-width:110px">kickMs (ms)</label>
+      <input type="number" id="tKickMs" min="0" max="2000" step="10"> <!-- duracion del pulso (0..2000; 0=off) -->
+    </div>
+    <div class="row" style="margin-top:10px">
+      <button id="btnTuneSend">Enviar ajuste</button>  <!-- envia los 3 parametros -->
+      <button id="btnTuneClose" class="gray">Cerrar</button> <!-- cierra el panel -->
+    </div>
+  </div>
+</div>
+
 </body>
 </html>

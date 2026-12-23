@@ -9,7 +9,13 @@
  * asi que no hay peticiones de API que interceptar.
  * ===================================================================== */
 
-const CACHE_NAME = "loco-pwa-v1";        // nombre de la cache (subir el numero al cambiar ficheros)
+const CACHE_NAME = "loco-pwa-v3";        // nombre de la cache (SUBIR EL NUMERO al cambiar ficheros).
+                                         // v3: UI multi-locomotora, slider doble resolucion, cero magnetico.
+                                         // Ojo: al cambiar el nombre, la cache vieja se borra sola en
+                                         // activate(). Si aun ves la version antigua tras actualizar,
+                                         // es porque el SW viejo sigue serviendo: Chrome ->
+                                         // Ajustes del sitio -> borrar datos, o cierra la pestana y
+                                         // vuelve a abrir (network-first lo actualizara solo con red).
 const FILES = ["./", "./index.html"];   // que cacheamos: la raiz y el index explicito
 
 /* install: precarga los ficheros en la cache.
