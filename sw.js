@@ -1,53 +1,18 @@
-/* =====================================================================
- * LOCO PWA - Service Worker (unica pieza hermana de index.html)
- * =====================================================================
- * Funcion: dejar index.html en cache para que la PWA funcione SIN CONEXION
- * dentro de la maqueta. Estrategia "network-first con fallback a cache":
- *   1) Si hay red, se sirve la version mas fresca de internet (y se cachea).
- *   2) Si no hay red (zona de maqueta), se sirve la copia en cache.
- * No se cachea NADA mas: la PWA no habla con servidores (todo es BLE),
- * asi que no hay peticiones de API que interceptar.
- * ===================================================================== */
-
-const CACHE_NAME = "loco-pwa-v3";        // nombre de la cache (SUBIR EL NUMERO al cambiar ficheros).
-                                         // v3: UI multi-locomotora, slider doble resolucion, cero magnetico.
-                                         // Ojo: al cambiar el nombre, la cache vieja se borra sola en
-                                         // activate(). Si aun ves la version antigua tras actualizar,
-                                         // es porque el SW viejo sigue serviendo: Chrome ->
-                                         // Ajustes del sitio -> borrar datos, o cierra la pestana y
-                                         // vuelve a abrir (network-first lo actualizara solo con red).
-const FILES = ["./", "./index.html"];   // que cacheamos: la raiz y el index explicito
-
-/* install: precarga los ficheros en la cache.
- * addAll espera a que TODOS se descarguen; si falla uno, la instalacion
- * entera falla (Coastal: preferimos no quedar a medias). */
-self.addEventListener("install", (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(FILES))
-          .then(() => self.skipWaiting())   // activar ya sin esperar a cerrar pestanas
-  );
-});
-
-/* activate: borra caches de versiones anteriores (higiene al actualizar). */
-self.addEventListener("activate", (event) => {
-  event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(
-        keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))
-      )
-    ).then(() => self.clients.claim())     // tomar control de pestanas ya abiertas
-  );
-});
-
-/* fetch: network-first con fallback a cache (funciona offline). */
-self.addEventListener("fetch", (event) => {
-  event.respondWith(
-    fetch(event.request)                          // 1) intentar red (version fresca)
-      .then((response) => {
-        const copy = response.clone();           // copia para guardar en cache
-        caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
-        return response;                          // devolver la de red
-      })
-      .catch(() => caches.match(event.request))  // 2) sin red: devolver la de cache
-  );
+/* Locomotion F2.1: cache propia, precarga atomica de toda la PWA.
+ * Solo GET de recursos propios. Navegacion network-first, assets cache-first
+ * versionados. Un fallo HTTP no reemplaza una copia valida. */
+const scope=self.registration.scope;
+const PREFIX='locomotion:'+encodeURIComponent(scope)+':', CACHE_NAME=PREFIX+'F2.1';
+const FILES=['./','./index.html','./protocol.js?v=F2.1','./app.js?v=F2.1','./manifest.webmanifest','./icon-192.png','./icon-512.png','./icon-maskable.png'];
+const urls=new Set(FILES.map(x=>new URL(x,scope).href));
+const indexURL=new URL('./index.html',scope).href;
+self.addEventListener('install',event=>event.waitUntil((async()=>{const c=await caches.open(CACHE_NAME);await c.addAll(FILES.map(x=>new Request(new URL(x,scope),{cache:'reload'})));await self.skipWaiting();})()));
+self.addEventListener('activate',event=>event.waitUntil((async()=>{for(const key of await caches.keys())if(key!==CACHE_NAME&&key.startsWith(PREFIX))await caches.delete(key);await self.clients.claim();})()));
+self.addEventListener('fetch',event=>{
+ const req=event.request,u=new URL(req.url);if(req.method!=='GET'||u.origin!==self.location.origin||!urls.has(u.href))return;
+ const nav=req.mode==='navigate'||u.href===scope||u.href===indexURL;
+ event.respondWith((async()=>{const c=await caches.open(CACHE_NAME);const old=await c.match(req);
+  if(!nav&&old)return old;
+  try{const response=await fetch(req);if(response.ok&&response.type==='basic'){await c.put(req,response.clone());return response;}if(old)return old;return response;}catch(e){return old||(nav?await c.match(indexURL):null)||new Response('Locomotion no está en caché. Conecta a Internet una vez.',{status:503,headers:{'Content-Type':'text/plain; charset=utf-8'}});}
+ })());
 });
